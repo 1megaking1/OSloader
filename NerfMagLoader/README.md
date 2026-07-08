@@ -37,22 +37,21 @@ CNC-shield-v4-family board regardless of clone.
 
 ## TMC2209 mode: microstepping and spreadCycle
 
-You said all three jumpers under the driver socket are removed. On a
-TMC2209 (unlike an A4988) that matters differently than you'd expect:
+The S2209 V4.0's control header is **EN, MS1, MS2, TX, RX, CK, STEP, DIR**
+— confirmed by physically checking the board. Note what's *not* there:
+no SPREAD/SPI pin. Unlike the earlier V3.x SilentStepStick design (which
+breaks SPREAD out to a header pin, sometimes mislabeled "SPI" since the
+TMC2209 doesn't actually have an SPI interface), this revision moves
+spreadCycle/stealthChop selection to a pair of solder pads on the
+underside of the PCB instead — one pad traces to VIO, one to GND, and you
+bridge the driver's SPREAD net to whichever you want. Leaving both
+unbridged floats it to the TMC2209's internal pull-down, which defaults
+to stealthChop.
 
-The socket's MS1/MS2/MS3 pins feed the driver's MS1, MS2, and SPREAD
-pins directly. All three have **internal pull-downs** on the TMC2209.
-With no jumper installed, they float to their pull-down default — they
-are not "grounded" by the jumper, they're grounded (electrically LOW) by
-*not* having the jumper connect them to 5V. So right now, floating:
-
-| Pin | State (floating) | Effect |
-|---|---|---|
-| MS1 | LOW | — |
-| MS2 | LOW | MS1=LOW,MS2=LOW → **1/8 microstepping** (1600 steps/rev) |
-| SPREAD (MS3) | LOW | **stealthChop**, not spreadCycle |
-
-Full MS1/MS2 table (standalone, no UART) for reference:
+Current wiring: MS1 and MS2 are both bridged to VIO on the underside of
+the driver socket (a mod already in place, not something this firmware
+controls) → **1/16 microstepping** (3200 steps/rev). Full table for
+reference, in case that ever changes:
 
 | MS2 | MS1 | Microsteps |
 |---|---|---|
@@ -61,29 +60,67 @@ Full MS1/MS2 table (standalone, no UART) for reference:
 | HIGH | LOW | 1/64 |
 | HIGH | HIGH | 1/16 |
 
-Note there's no full/half/quarter-step option in TMC2209 standalone mode
-— 1/8 (today's floating default) is already the coarsest resolution
-available, so microstepping can't be reduced further without extra logic
-(UART) you said you want to avoid.
+There's no full/half/quarter-step option in TMC2209 standalone mode —
+1/8 is the coarsest resolution the MS pins can select.
 
-**To get spreadCycle** (which you want for reliable high speed — stealthChop
-tends to lose sync/stall silently above a few hundred RPM), the SPREAD
-pin needs to be bridged to VIO (the module's own 5V logic rail), not
-Arduino 5V directly. This is a physical mod: locate the SPREAD/MS3 pad on
-the S2209 module (check silkscreen — FYSETC labels it on the V4.0 PCB) and
-run a short jumper wire from it to the adjacent VIO pin. Verify with a
-multimeter which pad is VIO before bridging, and do this with power off.
-Firmware can't do this for you — standalone mode has no register access
-without UART.
+**spreadCycle**: bridge the SPREAD solder pad to its VIO-side pad (power
+off, verify with a multimeter first) to get spreadCycle instead of the
+default stealthChop. Firmware can't do this — standalone mode has no
+register access without UART, so it's a one-time physical decision. See
+"Picking a microstepping / chopper combo" below for whether it's worth
+doing for your speed range.
 
-The firmware assumes `MICROSTEPPING = 8` (`NerfMagLoader.ino`, near the
-top). If you later add wires to change MS1/MS2, update that constant to
-match the table above.
+**CK pin**: this is the TMC2209's external clock input. It's not used by
+this firmware and shouldn't be left floating — tie it to GND so it can't
+pick up noise the driver might interpret as a clock signal.
+
+The firmware's `MICROSTEPPING` constant (`NerfMagLoader.ino`, near the
+top) is set to `16` to match the current MS1/MS2 wiring. If you rewire
+MS1/MS2, update it to match the table above.
+
+## Picking a microstepping / chopper combo
+
+Your target operating range is ~3-5 rev/s (4 ideal), with 10 rev/s as an
+occasional test ceiling. Two things worth knowing:
+
+- **The mechanical commutation rate is what actually drives torque/back-EMF
+  behavior, and it doesn't depend on microstepping.** 200 full steps/rev is
+  fixed by the motor; at 4 rev/s that's 800 full-step-equivalents/sec
+  regardless of whether you're feeding the driver 1/8, 1/16, or 1/64
+  pulses. Microstepping only changes how many pulses *you* have to send
+  for the same rotation — it doesn't add real torque-producing steps.
+- **The TMC2209's MicroPlyer interpolates any input microstep setting up
+  to 256 microsteps internally** (enabled by default in standalone mode),
+  so motion smoothness at 1/16 should already be close to what you'd get
+  feeding it more pulses directly — you're not leaving meaningful
+  smoothness on the table by staying at 1/16.
+
+Given that, and that "torque/loudness disappointing above 4.5 rev/s in
+stealthChop" is the textbook stealthChop symptom — it regulates by
+voltage-mode PWM with no current feedback, so once back-EMF at speed
+outpaces what it can compensate for, it just quietly loses torque instead
+of complaining — the fix is spreadCycle, not more microstepping.
+spreadCycle chops on an actual current threshold with fast/slow decay, so
+it holds torque properly through your whole 3-10 rev/s range at the cost
+of being louder (which, for what it's worth, should also make the Easter
+egg noticeably more audible — stealthChop actively suppresses the
+vibration/noise a "singing stepper" relies on).
+
+**Recommendation: bridge SPREAD to VIO, leave MS1/MS2 at 1/16.** No
+reason to chase finer microstepping (1/32, 1/64) — it roughly doubles
+your required step-pulse rate for the same RPM (1/32 at 10 rev/s ≈
+64kHz) for no real torque benefit under spreadCycle, since the actual
+current waveform per full step doesn't change. If it's still noisier than
+you'd like even after fixing the torque falloff, that's spreadCycle's
+inherent trade-off, not a microstepping problem — the other lever at that
+point is the VREF current-limit trimpot, worth checking (just don't set
+it above the motor's rated current) if torque is still lacking after the
+mode switch.
 
 ## Why not AccelStepper
 
-At 1/8 microstepping, 200 full steps/rev, a 10 rev/s load speed is
-200 × 8 × 10 = **16,000 steps/sec**. AccelStepper (and most software-timed
+At 1/16 microstepping, 200 full steps/rev, a 10 rev/s load speed is
+200 × 16 × 10 = **32,000 steps/sec**. AccelStepper (and most software-timed
 step libraries) top out around 3-4kHz on a 16MHz AVR because it
 recomputes a trapezoidal speed profile in floating point on every single
 step call. That's not fast enough for your stated top speed.
@@ -115,15 +152,22 @@ you asked for.
   say the word if you still want it back.
 - **Easter egg**: pressing the start button and the encoder button within
   ~300ms of each other plays roughly 22 seconds of "A Cruel Angel's
-  Thesis" on the stepper (via `tone()` on the STEP pin), alternating
-  direction each note so the loader oscillates in place instead of
-  wandering off from its home position. **The melody in `SONG[]` is a
-  best-effort transcription from memory, not verified against sheet
-  music** — I found a MuseScore transcription
-  (musescore.com/rockut/zankoku-na-tenshi-no-thesis-evangelion) but
-  couldn't extract exact notes through it from here. Treat the array as a
-  starting point; it's plain `{frequency_Hz, duration_ms}` pairs, easy to
-  replace with a real transcription.
+  Thesis" on the stepper (via `tone()` on the STEP pin), spinning forward
+  continuously the whole time — this mode is only ever triggered on
+  purpose, so unlike a real load cycle there's no attempt to track drift
+  or return to a start position. `tone()`'s frequency is literally the
+  motor's step rate, so playing notes at their natural pitch barely spins
+  the motor; `SONG_FREQ_MULT` (currently 4, i.e. up two octaves)
+  transposes the whole melody up so it spins hard and reads clearly
+  instead of limping through each note — raise or lower it once you've
+  heard it on real hardware. **The melody in `SONG[]` is a best-effort
+  transcription from memory, not verified against sheet music** — I tried
+  a MuseScore transcription
+  (musescore.com/rockut/zankoku-na-tenshi-no-thesis-evangelion) and a
+  Hooktheory analysis but couldn't get usable note data out of either
+  from here. Treat the array as a starting point; it's plain
+  `{frequency_Hz, duration_ms}` pairs, easy to replace with a real
+  transcription.
 
 ## EEPROM layout
 

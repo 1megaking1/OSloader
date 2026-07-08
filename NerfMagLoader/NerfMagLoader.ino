@@ -37,12 +37,11 @@ const uint8_t PIN_START_LED = 13;  // green status LED inside the start button
 // Motor / motion constants
 // ----------------------------------------------------------------------
 const int FULL_STEPS_PER_REV = 200;   // standard NEMA17
-// MS1/MS2 are floating (shield jumpers removed) -> both pulled low by the
-// TMC2209's internal pulldowns -> fixed 1/8 microstepping. This is the
-// *lowest* resolution the driver's standalone pins can select; 2209
-// standalone mode has no full/half/quarter-step option like an A4988.
-const int MICROSTEPPING = 8;
-const long STEPS_PER_REV = (long)FULL_STEPS_PER_REV * MICROSTEPPING; // 1600
+// MS1 and MS2 are hard-wired to VIO on the underside of the driver socket
+// -> both HIGH -> 1/16 microstepping. If you rewire MS1/MS2, update this
+// to match (see the microstep table in README.md).
+const int MICROSTEPPING = 16;
+const long STEPS_PER_REV = (long)FULL_STEPS_PER_REV * MICROSTEPPING; // 3200
 
 // Direct drive, no gearbox between motor and loader wheel.
 const float GEAR_RATIO = 1.0;
@@ -429,11 +428,17 @@ void serviceMotor() {
 // Easter egg: play (an approximation of) the first ~22s of Cruel Angel's
 // Thesis on the stepper. NOTE: this melody is a best-effort transcription
 // from memory, not a verified note-for-note sheet-music match -- treat it
-// as a starting point and tweak freely (see README for a sheet-music link).
+// as a starting point and tweak freely (see README for sheet-music links).
 //
-// Each note toggles DIR before playing so motion oscillates back and
-// forth instead of walking the loader mechanism away from its home
-// position over 22 seconds.
+// tone()'s output frequency doubles as the motor's step rate, so playing
+// the notes at their natural pitch only spins the motor a few tenths of a
+// rev/sec -- quiet and weak. SONG_FREQ_MULT transposes the whole melody
+// up (same relative pitches/rhythm, just higher and proportionally
+// faster) so it spins hard and reads clearly instead of limping through
+// each note. Bump it up or down once you've heard it on real hardware.
+// This mode is only ever triggered deliberately, so unlike a real load
+// cycle there's no need to track drift back to a home position -- it
+// just spins forward the whole time.
 // ----------------------------------------------------------------------
 struct Note { int freq; int durMs; };
 
@@ -453,6 +458,7 @@ const Note SONG[] = {
   {494, 280}, {440, 280}, {392, 280}, {349, 560},
 };
 const int SONG_LEN = sizeof(SONG) / sizeof(SONG[0]);
+const int SONG_FREQ_MULT = 4; // 2 octaves up; raise/lower to taste
 
 void playEasterEgg() {
   songPlaying = true;
@@ -462,15 +468,13 @@ void playEasterEgg() {
   lcd.setCursor(0, 1);
   lcd.print("Thesis...");
 
+  digitalWrite(PIN_DIR, LOW); // forward, full send
   enableDriver();
   digitalWrite(PIN_START_LED, HIGH);
 
-  bool dir = false;
   for (int i = 0; i < SONG_LEN; i++) {
-    dir = !dir;
-    digitalWrite(PIN_DIR, dir ? HIGH : LOW);
     if (SONG[i].freq > 0) {
-      tone(PIN_STEP, SONG[i].freq, SONG[i].durMs);
+      tone(PIN_STEP, SONG[i].freq * SONG_FREQ_MULT, SONG[i].durMs);
     }
     delay(SONG[i].durMs + 20);
   }
@@ -481,6 +485,9 @@ void playEasterEgg() {
   digitalWrite(PIN_START_LED, LOW);
   readEncoderDelta(); // discard any spins that landed during the song
   songPlaying = false;
+  lcd.clear(); // wipe the "A Cruel Angel's / Thesis..." screen fully --
+               // its content is longer than the normal view's shortest
+               // fields, so a partial redraw could leave stray characters
   markDirty();
 }
 
