@@ -464,13 +464,13 @@ void serviceMotor() {
 // ----------------------------------------------------------------------
 // Easter egg song engine.
 //
-// IMPORTANT: the melody below is still my loose approximation of Cruel
-// Angel's Thesis, NOT the real transcription -- an exact note-for-note
-// copy of the tune is copyrighted musical composition, so you have to
-// key it in yourself from a tab or sheet music you have access to. The
-// README's "Getting the actual tune in" section lists sources and the
-// exact 10-minute procedure; the notation below is designed so a letter
-// tab maps straight onto it one symbol per entry.
+// Melody pitches were entered from a user-supplied kalimba letter tab
+// (kalimbatabs.net, Cruel Angel Thesis opening): bare letters map to
+// octave 4, degree-marked (X°) to octave 5. Rhythm isn't notated in
+// kalimba tabs, so the durations here were assigned by ear against the
+// song's phrasing -- tweak any that feel off. Covers the sung intro
+// (two phrases) plus the first verse stanza, ~28s at the set tempo;
+// delete verse lines or raise TEMPO_BPM to shorten.
 //
 // Notation: each entry is {pitch, duration}. Pitches are standard
 // note-name constants (NOTE_A4 = 440Hz etc.; REST = silence). Durations
@@ -521,7 +521,7 @@ void serviceMotor() {
 #define NOTE_GS5 831
 #define NOTE_A5 880
 
-const int TEMPO_BPM = 170;         // one knob for overall song speed
+const int TEMPO_BPM = 128;         // one knob for overall song speed
 const int QN  = 60000 / TEMPO_BPM; // quarter note, ms
 const int HN  = 2 * QN;            // half
 const int WN  = 4 * QN;            // whole
@@ -533,20 +533,39 @@ const int DHN = HN + QN;           // dotted half
 struct Note { int freq; int durMs; };
 
 const Note SONG[] = {
-  // --- placeholder approximation: replace from a real tab (see README) ---
-  {NOTE_B4, QN}, {NOTE_D5, QN}, {NOTE_E5, QN}, {NOTE_B4, QN},
-  {REST, EN},
-  {NOTE_A4, QN}, {NOTE_B4, QN}, {NOTE_D5, QN}, {NOTE_E5, HN},
-  {NOTE_D5, QN}, {NOTE_B4, QN}, {NOTE_A4, QN}, {NOTE_G4, HN},
-  {REST, EN},
-  {NOTE_A4, QN}, {NOTE_B4, QN}, {NOTE_D5, QN}, {NOTE_E5, QN},
-  {NOTE_F5, QN}, {NOTE_E5, QN}, {NOTE_D5, QN}, {NOTE_B4, HN},
-  {NOTE_A4, QN}, {NOTE_B4, QN}, {NOTE_A4, QN}, {NOTE_G4, QN},
-  {NOTE_F4, QN}, {NOTE_G4, QN}, {NOTE_A4, HN},
+  // Intro phrase 1: A C° D° C° | D° D° D° | G° F° E° D° | E°
+  {NOTE_A4, QN}, {NOTE_C5, QN}, {NOTE_D5, QN}, {NOTE_C5, QN},
+  {NOTE_D5, QN}, {NOTE_D5, QN}, {NOTE_D5, HN},
+  {NOTE_G5, QN}, {NOTE_F5, QN}, {NOTE_E5, QN}, {NOTE_D5, QN},
+  {NOTE_E5, WN},
   {REST, QN},
-  {NOTE_D5, QN}, {NOTE_E5, QN}, {NOTE_F5, QN}, {NOTE_E5, QN},
-  {NOTE_D5, QN}, {NOTE_B4, QN}, {NOTE_A4, HN},
-  {NOTE_B4, QN}, {NOTE_A4, QN}, {NOTE_G4, QN}, {NOTE_F4, HN},
+  // Intro phrase 2: E° G° A° | D° C° G° G° | E° G° G° | (A+A°)
+  {NOTE_E5, QN}, {NOTE_G5, QN}, {NOTE_A5, DHN},
+  {NOTE_D5, QN}, {NOTE_C5, QN}, {NOTE_G5, QN}, {NOTE_G5, QN},
+  {NOTE_E5, QN}, {NOTE_G5, QN}, {NOTE_G5, QN},
+  {NOTE_A4, SN}, {NOTE_A5, WN},   // (A+A°) rolled bottom-to-top: the
+                                  // arpeggiation trick for chords on a
+                                  // one-voice instrument
+  {REST, HN},
+  // Verse: C° G G C° C° D° G G
+  {NOTE_C5, EN}, {NOTE_G4, EN}, {NOTE_G4, EN}, {NOTE_C5, EN},
+  {NOTE_C5, EN}, {NOTE_D5, EN}, {NOTE_G4, EN}, {NOTE_G4, QN},
+  {REST, EN},
+  // G E° F° E° D° C° D° E° F° E° A
+  {NOTE_G4, EN}, {NOTE_E5, EN}, {NOTE_F5, EN}, {NOTE_E5, EN},
+  {NOTE_D5, EN}, {NOTE_C5, EN}, {NOTE_D5, EN}, {NOTE_E5, EN},
+  {NOTE_F5, EN}, {NOTE_E5, EN}, {NOTE_A4, QN},
+  {REST, EN},
+  // A B C° C° B B
+  {NOTE_A4, EN}, {NOTE_B4, EN}, {NOTE_C5, QN},
+  {NOTE_C5, EN}, {NOTE_B4, EN}, {NOTE_B4, QN},
+  // C° D° F° E° D° C°
+  {NOTE_C5, EN}, {NOTE_D5, EN}, {NOTE_F5, EN}, {NOTE_E5, EN},
+  {NOTE_D5, EN}, {NOTE_C5, QN},
+  // E° E° D° C° D° | A A B B
+  {NOTE_E5, EN}, {NOTE_E5, EN}, {NOTE_D5, EN}, {NOTE_C5, EN},
+  {NOTE_D5, QN},
+  {NOTE_A4, EN}, {NOTE_A4, EN}, {NOTE_B4, EN}, {NOTE_B4, HN},
 };
 const int SONG_LEN = sizeof(SONG) / sizeof(SONG[0]);
 const int SONG_FREQ_MULT = 4; // 2 octaves up; raise/lower to taste

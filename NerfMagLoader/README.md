@@ -152,17 +152,18 @@ you asked for.
   position. `tone()`'s frequency is literally the motor's step rate, so
   playing notes at their natural pitch barely spins the motor;
   `SONG_FREQ_MULT` (currently 4, i.e. up two octaves) transposes the
-  whole melody up so it spins hard and reads clearly. **The melody
-  currently in `SONG[]` is a loose approximation of Cruel Angel's
-  Thesis, not the real transcription** — see the next section for how to
-  fix that.
+  whole melody up so it spins hard and reads clearly. The melody in
+  `SONG[]` was keyed in from a user-supplied kalimba letter tab
+  (kalimbatabs.net) — sung intro plus first verse stanza, ~28s at
+  128 BPM. Kalimba tabs don't notate rhythm, so durations were assigned
+  by ear; tweak any entry that feels off, shorten by deleting verse
+  lines or raising `TEMPO_BPM`.
 
-## Easter egg: getting the actual tune in
+## Easter egg: extending or fixing the tune
 
-An exact note-for-note transcription of the melody is copyrighted
-musical composition, so it can't ship in this repo — you key it in
-yourself from a source you have access to. The song table is built so
-that takes about ten minutes and zero music-reading ability:
+The table format makes edits cheap — here's the workflow used to enter
+the current melody, same as you'd use to extend it (e.g. adding the
+chorus) or correct it:
 
 1. **Find a letter-note transcription.** Easiest formats:
    - Kalimba letter tabs, e.g. kalimbatabs.net (search the site for
