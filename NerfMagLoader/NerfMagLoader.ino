@@ -346,9 +346,14 @@ void markDirty() { lcdDirtyRow0 = true; lcdDirtyRow1 = true; }
 // current one) and always clears first -- different screens' content
 // doesn't line up character-for-character, so a partial redraw over old
 // content can leave stray characters behind.
-void switchToView(ViewMode newMode) {
+//
+// Takes uint8_t instead of ViewMode: the Arduino IDE auto-generates
+// function prototypes above where the enum is defined, so a ViewMode
+// parameter makes the generated prototype reference a type the compiler
+// hasn't seen yet ("variable or field 'switchToView' declared void").
+void switchToView(uint8_t newMode) {
   lcd.clear();
-  viewMode = newMode;
+  viewMode = (ViewMode)newMode;
   markDirty();
 }
 
