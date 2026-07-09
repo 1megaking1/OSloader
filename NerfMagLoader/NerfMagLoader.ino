@@ -37,11 +37,12 @@ const uint8_t PIN_START_LED = 13;  // green status LED inside the start button
 // Motor / motion constants
 // ----------------------------------------------------------------------
 const int FULL_STEPS_PER_REV = 200;   // standard NEMA17
-// MS1 and MS2 are hard-wired to VIO on the underside of the driver socket
-// -> both HIGH -> 1/16 microstepping. If you rewire MS1/MS2, update this
+// MS1 -> GND, MS2 -> VIO on the underside of the driver socket ->
+// 1/64 microstepping (TMC2209 standalone has no 1/2-step option -- only
+// 1/8, 1/16, 1/32, 1/64 via MS1/MS2). If you rewire MS1/MS2, update this
 // to match (see the microstep table in README.md).
-const int MICROSTEPPING = 16;
-const long STEPS_PER_REV = (long)FULL_STEPS_PER_REV * MICROSTEPPING; // 3200
+const int MICROSTEPPING = 64;
+const long STEPS_PER_REV = (long)FULL_STEPS_PER_REV * MICROSTEPPING; // 12800
 
 // Direct drive, no gearbox between motor and loader wheel.
 const float GEAR_RATIO = 1.0;

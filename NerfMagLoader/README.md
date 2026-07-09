@@ -48,10 +48,10 @@ bridge the driver's SPREAD net to whichever you want. Leaving both
 unbridged floats it to the TMC2209's internal pull-down, which defaults
 to stealthChop.
 
-Current wiring: MS1 and MS2 are both bridged to VIO on the underside of
-the driver socket (a mod already in place, not something this firmware
-controls) → **1/16 microstepping** (3200 steps/rev). Full table for
-reference, in case that ever changes:
+Current wiring: **MS1 → GND, MS2 → VIO → 1/64 microstepping** (12,800
+steps/rev). Full table for reference, in case that ever changes — note
+there's no 1/2-step option; 1/8/16/32/64 is the complete set TMC2209
+standalone mode can select:
 
 | MS2 | MS1 | Microsteps |
 |---|---|---|
@@ -60,15 +60,9 @@ reference, in case that ever changes:
 | HIGH | LOW | 1/64 |
 | HIGH | HIGH | 1/16 |
 
-There's no full/half/quarter-step option in TMC2209 standalone mode —
-1/8 is the coarsest resolution the MS pins can select.
-
-**spreadCycle**: bridge the SPREAD solder pad to its VIO-side pad (power
-off, verify with a multimeter first) to get spreadCycle instead of the
-default stealthChop. Firmware can't do this — standalone mode has no
-register access without UART, so it's a one-time physical decision. See
-"Picking a microstepping / chopper combo" below for whether it's worth
-doing for your speed range.
+**spreadCycle is now enabled** (SPREAD pad bridged to VIO). Firmware
+can't control this — standalone mode has no register access without
+UART, so it's a one-time physical decision, already made.
 
 **CK pin**: this is the TMC2209's external clock input. It's not used by
 this firmware and shouldn't be left floating — tie it to GND so it can't
@@ -95,35 +89,40 @@ occasional test ceiling. Two things worth knowing:
   feeding it more pulses directly — you're not leaving meaningful
   smoothness on the table by staying at 1/16.
 
-Given that, and that "torque/loudness disappointing above 4.5 rev/s in
-stealthChop" is the textbook stealthChop symptom — it regulates by
-voltage-mode PWM with no current feedback, so once back-EMF at speed
-outpaces what it can compensate for, it just quietly loses torque instead
-of complaining — the fix is spreadCycle, not more microstepping.
-spreadCycle chops on an actual current threshold with fast/slow decay, so
-it holds torque properly through your whole 3-10 rev/s range at the cost
-of being louder (which, for what it's worth, should also make the Easter
-egg noticeably more audible — stealthChop actively suppresses the
-vibration/noise a "singing stepper" relies on).
+Given that, "torque/loudness disappointing above 4.5 rev/s in stealthChop"
+was the textbook stealthChop symptom — it regulates by voltage-mode PWM
+with no current feedback, so once back-EMF at speed outpaces what it can
+compensate for, it just quietly loses torque instead of complaining.
+spreadCycle (now enabled) chops on an actual current threshold with
+fast/slow decay, so it holds torque properly through your whole 3-10
+rev/s range at the cost of being louder (which, for what it's worth,
+should also make the Easter egg noticeably more audible — stealthChop
+actively suppresses the vibration/noise a "singing stepper" relies on).
 
-**Recommendation: bridge SPREAD to VIO, leave MS1/MS2 at 1/16.** No
-reason to chase finer microstepping (1/32, 1/64) — it roughly doubles
-your required step-pulse rate for the same RPM (1/32 at 10 rev/s ≈
-64kHz) for no real torque benefit under spreadCycle, since the actual
-current waveform per full step doesn't change. If it's still noisier than
-you'd like even after fixing the torque falloff, that's spreadCycle's
-inherent trade-off, not a microstepping problem — the other lever at that
-point is the VREF current-limit trimpot, worth checking (just don't set
-it above the motor's rated current) if torque is still lacking after the
-mode switch.
+**You're currently at 1/64, which is finer than there's any reason to
+run.** Since torque under spreadCycle doesn't depend on microstepping
+(see above), 1/64 buys nothing over 1/16 except quadrupling the step
+pulse rate the Nano has to generate for the same RPM — and that's not
+free. At your 4 rev/s target that's 51,200 steps/sec, comfortable for
+the Timer1 ISR (see below), but at the 10 rev/s test ceiling it's
+128,000 steps/sec, which starts eating essentially all of the ISR's
+available time between pulses and leaves little margin for jitter. If
+you exercise the 10 rev/s ceiling much, or notice rougher/less reliable
+motion at the top end, **switch MS1 back to VIO (MS1=HIGH, MS2=HIGH →
+1/16)** — same torque, same audible smoothness (MicroPlyer interpolates
+either setting up to 256 microsteps internally), a quarter of the pulse
+rate. If it's still noisier than you'd like even after the chopper-mode
+fix, that's spreadCycle's inherent trade-off — the other lever there is
+the VREF current-limit trimpot (just don't set it above the motor's
+rated current), not microstepping.
 
 ## Why not AccelStepper
 
-At 1/16 microstepping, 200 full steps/rev, a 10 rev/s load speed is
-200 × 16 × 10 = **32,000 steps/sec**. AccelStepper (and most software-timed
+At 1/64 microstepping, 200 full steps/rev, a 10 rev/s load speed is
+200 × 64 × 10 = **128,000 steps/sec**. AccelStepper (and most software-timed
 step libraries) top out around 3-4kHz on a 16MHz AVR because it
 recomputes a trapezoidal speed profile in floating point on every single
-step call. That's not fast enough for your stated top speed.
+step call. That's not remotely fast enough for your stated top speed.
 
 Instead this sketch drives Timer1 directly: a compare-match ISR does
 nothing but toggle the STEP pin and count down (cheap enough to sustain
