@@ -462,37 +462,91 @@ void serviceMotor() {
 }
 
 // ----------------------------------------------------------------------
-// Easter egg: play (an approximation of) the first ~22s of Cruel Angel's
-// Thesis on the stepper. NOTE: this melody is a best-effort transcription
-// from memory, not a verified note-for-note sheet-music match -- treat it
-// as a starting point and tweak freely (see README for sheet-music links).
+// Easter egg song engine.
+//
+// IMPORTANT: the melody below is still my loose approximation of Cruel
+// Angel's Thesis, NOT the real transcription -- an exact note-for-note
+// copy of the tune is copyrighted musical composition, so you have to
+// key it in yourself from a tab or sheet music you have access to. The
+// README's "Getting the actual tune in" section lists sources and the
+// exact 10-minute procedure; the notation below is designed so a letter
+// tab maps straight onto it one symbol per entry.
+//
+// Notation: each entry is {pitch, duration}. Pitches are standard
+// note-name constants (NOTE_A4 = 440Hz etc.; REST = silence). Durations
+// are musical lengths derived from TEMPO_BPM: WN/HN/QN/EN/SN = whole/
+// half/quarter/eighth/sixteenth, DQN/DHN = dotted quarter/half. Change
+// TEMPO_BPM to speed the whole song up or down without touching notes.
 //
 // tone()'s output frequency doubles as the motor's step rate, so playing
-// the notes at their natural pitch only spins the motor a few tenths of a
-// rev/sec -- quiet and weak. SONG_FREQ_MULT transposes the whole melody
-// up (same relative pitches/rhythm, just higher and proportionally
-// faster) so it spins hard and reads clearly instead of limping through
-// each note. Bump it up or down once you've heard it on real hardware.
-// This mode is only ever triggered deliberately, so unlike a real load
-// cycle there's no need to track drift back to a home position -- it
-// just spins forward the whole time.
+// notes at natural pitch only spins the motor a few tenths of a rev/sec
+// -- quiet and weak. SONG_FREQ_MULT transposes everything up (same tune,
+// higher and louder) so it spins hard and reads clearly. This mode is
+// only ever triggered deliberately, so unlike a real load cycle there's
+// no need to track drift back to a home position -- it just spins
+// forward the whole time.
+//
+// One motor = one voice: chords can't be played as simultaneous notes.
+// If you want harmony implied, the standard trick is arpeggiation --
+// spelling a chord's notes as fast sequential SN entries. See README.
 // ----------------------------------------------------------------------
+
+// Standard equal-temperament pitches, Hz (A4 = 440)
+#define REST      0
+#define NOTE_G3 196
+#define NOTE_GS3 208
+#define NOTE_A3 220
+#define NOTE_AS3 233
+#define NOTE_B3 247
+#define NOTE_C4 262
+#define NOTE_CS4 277
+#define NOTE_D4 294
+#define NOTE_DS4 311
+#define NOTE_E4 330
+#define NOTE_F4 349
+#define NOTE_FS4 370
+#define NOTE_G4 392
+#define NOTE_GS4 415
+#define NOTE_A4 440
+#define NOTE_AS4 466
+#define NOTE_B4 494
+#define NOTE_C5 523
+#define NOTE_CS5 554
+#define NOTE_D5 587
+#define NOTE_DS5 622
+#define NOTE_E5 659
+#define NOTE_F5 698
+#define NOTE_FS5 740
+#define NOTE_G5 784
+#define NOTE_GS5 831
+#define NOTE_A5 880
+
+const int TEMPO_BPM = 170;         // one knob for overall song speed
+const int QN  = 60000 / TEMPO_BPM; // quarter note, ms
+const int HN  = 2 * QN;            // half
+const int WN  = 4 * QN;            // whole
+const int EN  = QN / 2;            // eighth
+const int SN  = QN / 4;            // sixteenth
+const int DQN = QN + EN;           // dotted quarter
+const int DHN = HN + QN;           // dotted half
+
 struct Note { int freq; int durMs; };
 
 const Note SONG[] = {
-  {494, 300}, {587, 300}, {659, 300}, {494, 300},               // intro hook
-  {0, 150},
-  {440, 280}, {494, 280}, {587, 280}, {659, 560},
-  {587, 280}, {494, 280}, {440, 280}, {392, 560},
-  {0, 150},
-  {440, 280}, {494, 280}, {587, 280}, {659, 280},
-  {698, 280}, {659, 280}, {587, 280}, {494, 560},
-  {440, 280}, {494, 280}, {440, 280}, {392, 280},
-  {349, 280}, {392, 280}, {440, 560},
-  {0, 200},
-  {587, 280}, {659, 280}, {698, 280}, {659, 280},
-  {587, 280}, {494, 280}, {440, 560},
-  {494, 280}, {440, 280}, {392, 280}, {349, 560},
+  // --- placeholder approximation: replace from a real tab (see README) ---
+  {NOTE_B4, QN}, {NOTE_D5, QN}, {NOTE_E5, QN}, {NOTE_B4, QN},
+  {REST, EN},
+  {NOTE_A4, QN}, {NOTE_B4, QN}, {NOTE_D5, QN}, {NOTE_E5, HN},
+  {NOTE_D5, QN}, {NOTE_B4, QN}, {NOTE_A4, QN}, {NOTE_G4, HN},
+  {REST, EN},
+  {NOTE_A4, QN}, {NOTE_B4, QN}, {NOTE_D5, QN}, {NOTE_E5, QN},
+  {NOTE_F5, QN}, {NOTE_E5, QN}, {NOTE_D5, QN}, {NOTE_B4, HN},
+  {NOTE_A4, QN}, {NOTE_B4, QN}, {NOTE_A4, QN}, {NOTE_G4, QN},
+  {NOTE_F4, QN}, {NOTE_G4, QN}, {NOTE_A4, HN},
+  {REST, QN},
+  {NOTE_D5, QN}, {NOTE_E5, QN}, {NOTE_F5, QN}, {NOTE_E5, QN},
+  {NOTE_D5, QN}, {NOTE_B4, QN}, {NOTE_A4, HN},
+  {NOTE_B4, QN}, {NOTE_A4, QN}, {NOTE_G4, QN}, {NOTE_F4, HN},
 };
 const int SONG_LEN = sizeof(SONG) / sizeof(SONG[0]);
 const int SONG_FREQ_MULT = 4; // 2 octaves up; raise/lower to taste

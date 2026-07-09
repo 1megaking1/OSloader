@@ -145,23 +145,70 @@ you asked for.
   was in your original sketch but wasn't in the new spec, so it's gone;
   say the word if you still want it back.
 - **Easter egg**: pressing the start button and the encoder button within
-  ~300ms of each other plays roughly 22 seconds of "A Cruel Angel's
-  Thesis" on the stepper (via `tone()` on the STEP pin), spinning forward
-  continuously the whole time — this mode is only ever triggered on
-  purpose, so unlike a real load cycle there's no attempt to track drift
-  or return to a start position. `tone()`'s frequency is literally the
-  motor's step rate, so playing notes at their natural pitch barely spins
-  the motor; `SONG_FREQ_MULT` (currently 4, i.e. up two octaves)
-  transposes the whole melody up so it spins hard and reads clearly
-  instead of limping through each note — raise or lower it once you've
-  heard it on real hardware. **The melody in `SONG[]` is a best-effort
-  transcription from memory, not verified against sheet music** — I tried
-  a MuseScore transcription
-  (musescore.com/rockut/zankoku-na-tenshi-no-thesis-evangelion) and a
-  Hooktheory analysis but couldn't get usable note data out of either
-  from here. Treat the array as a starting point; it's plain
-  `{frequency_Hz, duration_ms}` pairs, easy to replace with a real
-  transcription.
+  ~300ms of each other plays the `SONG[]` melody on the stepper (via
+  `tone()` on the STEP pin), spinning forward continuously the whole
+  time — this mode is only ever triggered on purpose, so unlike a real
+  load cycle there's no attempt to track drift or return to a start
+  position. `tone()`'s frequency is literally the motor's step rate, so
+  playing notes at their natural pitch barely spins the motor;
+  `SONG_FREQ_MULT` (currently 4, i.e. up two octaves) transposes the
+  whole melody up so it spins hard and reads clearly. **The melody
+  currently in `SONG[]` is a loose approximation of Cruel Angel's
+  Thesis, not the real transcription** — see the next section for how to
+  fix that.
+
+## Easter egg: getting the actual tune in
+
+An exact note-for-note transcription of the melody is copyrighted
+musical composition, so it can't ship in this repo — you key it in
+yourself from a source you have access to. The song table is built so
+that takes about ten minutes and zero music-reading ability:
+
+1. **Find a letter-note transcription.** Easiest formats:
+   - Kalimba letter tabs, e.g. kalimbatabs.net (search the site for
+     "cruel angel thesis") — kalimbas are diatonic so these tabs are
+     plain letters with degree marks, no accidentals to worry about.
+   - Piano letter notes, e.g. pianoletternotes.blogspot.com — same idea,
+     letters grouped by line with octave numbers.
+   - Or licensed sheet music (musicnotes.com has an official simplified
+     arrangement in C minor) if you read notation.
+2. **Map each symbol to a `NOTE_x` constant.** The table in the sketch
+   covers G3–A5 including sharps. Kalimba-tab convention: a bare letter
+   (`A`) is the middle octave → `NOTE_A4`; one degree mark (`A°` or
+   `A'`) is one octave up → `NOTE_A5`; letters below the middle octave
+   are usually written plain on kalimba tabs since the instrument
+   starts at its root — if a note sounds an octave off when you play
+   it, drop or raise that entry by one octave and it'll be obvious.
+   Piano letter notes usually carry explicit octave numbers (`a5`,
+   `d5`) which map directly (`NOTE_A5`, `NOTE_D5`).
+3. **Pick durations by ear.** `QN` (quarter), `EN` (eighth), `HN`
+   (half), `DQN`/`DHN` (dotted), `WN` (whole), `SN` (sixteenth), and
+   `{REST, x}` for silences. Letter tabs don't notate rhythm precisely,
+   so listen to the song and match: syllable-per-beat words are `QN`,
+   quick pickups are `EN`, held line-ending notes are `HN`/`DHN`. Set
+   `TEMPO_BPM` once to match the overall speed (the real song's main
+   section is commonly cited around ~128 BPM; the sung intro is slower
+   and freer, so if you transcribe the intro, expect to slow the tempo
+   or lengthen its durations).
+
+If you paste the letter notes you're reading into a message, I can
+format them into the `SONG[]` array for you — transforming a source you
+supply is fine, I just can't be the source.
+
+**About chords**: one stepper is one voice — it physically can't play
+two frequencies at once, so real chords are off the table no matter
+what the code does. The standard workaround is *arpeggiation*: spell a
+chord's notes as consecutive fast `{note, SN}` entries so the ear
+infers the harmony. That works with the existing table format with no
+code changes — where your source shows a chord (kalimba tabs put
+simultaneous notes in parentheses), either just keep the top note (the
+melody — most recognizable option), or expand the chord into 2-4
+sixteenth-note entries rolling bottom-to-top. Chord *progressions*
+(the named chords themselves, like "i–VI–VII in a minor key," a
+pattern this song's chorus is commonly analyzed as following) aren't
+copyrightable, so tab sites and the Hooktheory theorytab page for the
+song can tell you exactly which chords go where if you want to build
+arpeggio fills between melody phrases.
 
 ## EEPROM layout
 
