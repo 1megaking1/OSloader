@@ -48,10 +48,11 @@ bridge the driver's SPREAD net to whichever you want. Leaving both
 unbridged floats it to the TMC2209's internal pull-down, which defaults
 to stealthChop.
 
-Current wiring: **MS1 → GND, MS2 → VIO → 1/64 microstepping** (12,800
-steps/rev). Full table for reference, in case that ever changes — note
-there's no 1/2-step option; 1/8/16/32/64 is the complete set TMC2209
-standalone mode can select:
+Current wiring: **MS1 → GND, MS2 → GND → 1/8 microstepping** (1600
+steps/rev) — the coarsest option, chosen for top speed (see below). Full
+table for reference, in case that ever changes — note there's no 1/2-step
+option; 1/8/16/32/64 is the complete set TMC2209 standalone mode can
+select:
 
 | MS2 | MS1 | Microsteps |
 |---|---|---|
@@ -60,69 +61,54 @@ standalone mode can select:
 | HIGH | LOW | 1/64 |
 | HIGH | HIGH | 1/16 |
 
-**spreadCycle is now enabled** (SPREAD pad bridged to VIO). Firmware
-can't control this — standalone mode has no register access without
-UART, so it's a one-time physical decision, already made.
+**spreadCycle is enabled** (SPREAD pad bridged to VIO). Firmware can't
+control this — standalone mode has no register access without UART, so
+it's a one-time physical decision, already made.
 
 **CK pin**: this is the TMC2209's external clock input. It's not used by
 this firmware and shouldn't be left floating — tie it to GND so it can't
 pick up noise the driver might interpret as a clock signal.
 
 The firmware's `MICROSTEPPING` constant (`NerfMagLoader.ino`, near the
-top) is set to `16` to match the current MS1/MS2 wiring. If you rewire
+top) is set to `8` to match the current MS1/MS2 wiring. If you rewire
 MS1/MS2, update it to match the table above.
 
-## Picking a microstepping / chopper combo
+## Why 1/8, and why it maximizes top speed
 
-Your target operating range is ~3-5 rev/s (4 ideal), with 10 rev/s as an
-occasional test ceiling. Two things worth knowing:
+Counterintuitive if you haven't hit this before: the *coarsest*
+microstepping setting gives the *highest* achievable RPM, not the finest.
+It's easy to read "largest microstepping" as "largest N in 1/N" and pick
+1/64 — that's backwards for speed.
 
-- **The mechanical commutation rate is what actually drives torque/back-EMF
-  behavior, and it doesn't depend on microstepping.** 200 full steps/rev is
-  fixed by the motor; at 4 rev/s that's 800 full-step-equivalents/sec
-  regardless of whether you're feeding the driver 1/8, 1/16, or 1/64
-  pulses. Microstepping only changes how many pulses *you* have to send
-  for the same rotation — it doesn't add real torque-producing steps.
-- **The TMC2209's MicroPlyer interpolates any input microstep setting up
-  to 256 microsteps internally** (enabled by default in standalone mode),
-  so motion smoothness at 1/16 should already be close to what you'd get
-  feeding it more pulses directly — you're not leaving meaningful
-  smoothness on the table by staying at 1/16.
+Two facts combine to make 1/8 the right call here:
 
-Given that, "torque/loudness disappointing above 4.5 rev/s in stealthChop"
-was the textbook stealthChop symptom — it regulates by voltage-mode PWM
-with no current feedback, so once back-EMF at speed outpaces what it can
-compensate for, it just quietly loses torque instead of complaining.
-spreadCycle (now enabled) chops on an actual current threshold with
-fast/slow decay, so it holds torque properly through your whole 3-10
-rev/s range at the cost of being louder (which, for what it's worth,
-should also make the Easter egg noticeably more audible — stealthChop
-actively suppresses the vibration/noise a "singing stepper" relies on).
+- **Torque under spreadCycle doesn't depend on microstepping.** The real
+  torque-producing commutation rate is 200 full steps/rev × RPS, fixed by
+  the motor regardless of what you feed the MS pins. Microstepping only
+  changes how many pulses *you* have to send for the same rotation — more
+  microsteps buys smoothness at low speed, not torque.
+- **The Nano's pulse-generation rate is the actual ceiling on top speed.**
+  This sketch's Timer1 ISR can sustain tens of kHz, but it's not
+  infinite, and finer microstepping burns through that headroom fast: at
+  10 rev/s, 1/8 needs 16,000 steps/sec, 1/16 needs 32,000, 1/64 needs
+  128,000 — the last one leaves almost no slack in the ISR.
 
-**You're currently at 1/64, which is finer than there's any reason to
-run.** Since torque under spreadCycle doesn't depend on microstepping
-(see above), 1/64 buys nothing over 1/16 except quadrupling the step
-pulse rate the Nano has to generate for the same RPM — and that's not
-free. At your 4 rev/s target that's 51,200 steps/sec, comfortable for
-the Timer1 ISR (see below), but at the 10 rev/s test ceiling it's
-128,000 steps/sec, which starts eating essentially all of the ISR's
-available time between pulses and leaves little margin for jitter. If
-you exercise the 10 rev/s ceiling much, or notice rougher/less reliable
-motion at the top end, **switch MS1 back to VIO (MS1=HIGH, MS2=HIGH →
-1/16)** — same torque, same audible smoothness (MicroPlyer interpolates
-either setting up to 256 microsteps internally), a quarter of the pulse
-rate. If it's still noisier than you'd like even after the chopper-mode
-fix, that's spreadCycle's inherent trade-off — the other lever there is
-the VREF current-limit trimpot (just don't set it above the motor's
-rated current), not microstepping.
+So with no torque cost to going coarser, 1/8 is strictly better for top
+speed: it needs 1/8 the pulse rate of 1/64 for the same RPM, which is the
+whole game once torque is off the table as a reason to stay finer. The
+"torque/loudness disappointing above 4.5 rev/s" symptom you saw earlier
+was pure stealthChop rolling off with back-EMF at speed — voltage-mode
+PWM with no current feedback, so it just quietly loses torque once
+back-EMF outpaces what it can compensate for. That's now fixed by
+spreadCycle, independent of the microstepping choice.
 
 ## Why not AccelStepper
 
-At 1/64 microstepping, 200 full steps/rev, a 10 rev/s load speed is
-200 × 64 × 10 = **128,000 steps/sec**. AccelStepper (and most software-timed
+At 1/8 microstepping, 200 full steps/rev, a 10 rev/s load speed is
+200 × 8 × 10 = **16,000 steps/sec**. AccelStepper (and most software-timed
 step libraries) top out around 3-4kHz on a 16MHz AVR because it
 recomputes a trapezoidal speed profile in floating point on every single
-step call. That's not remotely fast enough for your stated top speed.
+step call. That's not fast enough for your stated top speed.
 
 Instead this sketch drives Timer1 directly: a compare-match ISR does
 nothing but toggle the STEP pin and count down (cheap enough to sustain
@@ -143,7 +129,16 @@ you asked for.
   MagSize to a running total and saves after every completed load.
 - **Lifetime view**: hold the encoder button 2s to switch to "Lifetime
   cycles" / total, hold 2s again to go back. Editing is disabled in this
-  view.
+  view. Pressing the start button here (instead of starting a load) opens
+  a "Wipe lifetime?" / "Yes    No" confirm screen — rotate to move the
+  arrow (defaults to No), click to confirm. Yes zeroes the count and
+  saves it; No just returns to the lifetime view unchanged. Nothing else
+  (start button again, long-press) does anything on this screen.
+- **Screen transitions always do a full `lcd.clear()`** before redrawing
+  (Normal ↔ Lifetime ↔ wipe-confirm, and in/out of the Easter egg).
+  Editing a value or moving the arrow within the same screen doesn't —
+  those fields are fixed-width so a full clear would just add flicker for
+  no benefit.
 - **Start button**: enables the driver, turns on the green LED, spins the
   motor forward at LoadSpeed rev/s for exactly MagSize revolutions, then
   disables the driver and turns off the LED. No reverse/unload — that

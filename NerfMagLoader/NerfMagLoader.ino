@@ -37,12 +37,15 @@ const uint8_t PIN_START_LED = 13;  // green status LED inside the start button
 // Motor / motion constants
 // ----------------------------------------------------------------------
 const int FULL_STEPS_PER_REV = 200;   // standard NEMA17
-// MS1 -> GND, MS2 -> VIO on the underside of the driver socket ->
-// 1/64 microstepping (TMC2209 standalone has no 1/2-step option -- only
-// 1/8, 1/16, 1/32, 1/64 via MS1/MS2). If you rewire MS1/MS2, update this
-// to match (see the microstep table in README.md).
-const int MICROSTEPPING = 64;
-const long STEPS_PER_REV = (long)FULL_STEPS_PER_REV * MICROSTEPPING; // 12800
+// MS1 -> GND, MS2 -> GND -> 1/8 microstepping: the *coarsest* option
+// TMC2209 standalone mode offers (1/8, 1/16, 1/32, 1/64 via MS1/MS2 --
+// no 1/2-step option). Coarsest = fewest pulses/rev = highest achievable
+// RPM before the Nano's pulse generator becomes the limit, and torque
+// under spreadCycle doesn't depend on microstepping, so there's no
+// downside for this application. If you rewire MS1/MS2, update this to
+// match (see the microstep table in README.md).
+const int MICROSTEPPING = 8;
+const long STEPS_PER_REV = (long)FULL_STEPS_PER_REV * MICROSTEPPING; // 1600
 
 // Direct drive, no gearbox between motor and loader wheel.
 const float GEAR_RATIO = 1.0;
@@ -106,9 +109,9 @@ volatile int encDelta = 0;
 //
 // AccelStepper (and any other software-polled stepper library) tops out
 // around 3-4kHz on a 16MHz AVR because it recomputes a trapezoidal
-// profile in floating point on every single step. At 1/8 microstepping
-// (forced by the floating MS pins) a 10 rev/s load speed is 16,000
-// steps/sec, well past that. Instead, Timer1 fires an ISR that only
+// profile in floating point on every single step. Even at the coarsest
+// 1/8 microstepping, a 10 rev/s load speed is 16,000 steps/sec, well
+// past that. Instead, Timer1 fires an ISR that only
 // toggles the STEP pin and counts down -- cheap enough to sustain tens
 // of kHz -- while the main loop reprograms the timer's period every few
 // milliseconds along a simple linear accel/cruise/decel ramp. This is
@@ -223,7 +226,7 @@ void serviceRamp() {
 // ----------------------------------------------------------------------
 // App state
 // ----------------------------------------------------------------------
-enum ViewMode { VIEW_NORMAL, VIEW_LIFETIME };
+enum ViewMode { VIEW_NORMAL, VIEW_LIFETIME, VIEW_CONFIRM_WIPE };
 ViewMode viewMode = VIEW_NORMAL;
 
 int magSize = 15;
@@ -233,6 +236,7 @@ int savedLoadSpeedX10 = 10;
 unsigned long lifetimeCount = 0;
 
 int selectedRow = 0; // 0 = MagSize, 1 = LoadSpeed
+bool confirmWipeSelectYes = false; // VIEW_CONFIRM_WIPE selection, defaults to No
 
 bool loading = false;
 bool songPlaying = false;
@@ -338,6 +342,16 @@ void saveLifetimeCount() {
 // ----------------------------------------------------------------------
 void markDirty() { lcdDirtyRow0 = true; lcdDirtyRow1 = true; }
 
+// Switches to a different screen (not just a value/arrow change within the
+// current one) and always clears first -- different screens' content
+// doesn't line up character-for-character, so a partial redraw over old
+// content can leave stray characters behind.
+void switchToView(ViewMode newMode) {
+  lcd.clear();
+  viewMode = newMode;
+  markDirty();
+}
+
 void renderNormalView() {
   if (lcdDirtyRow0) {
     char buf[17];
@@ -375,9 +389,26 @@ void renderLifetimeView() {
   }
 }
 
+void renderConfirmWipeView() {
+  if (lcdDirtyRow0) {
+    lcd.setCursor(0, 0);
+    lcd.print("Wipe lifetime? ");
+    lcdDirtyRow0 = false;
+  }
+  if (lcdDirtyRow1) {
+    char buf[17];
+    snprintf(buf, sizeof(buf), "%cYes        %cNo",
+             confirmWipeSelectYes ? '>' : ' ', confirmWipeSelectYes ? ' ' : '>');
+    lcd.setCursor(0, 1);
+    lcd.print(buf);
+    lcdDirtyRow1 = false;
+  }
+}
+
 void updateDisplay() {
   if (viewMode == VIEW_NORMAL) renderNormalView();
-  else renderLifetimeView();
+  else if (viewMode == VIEW_LIFETIME) renderLifetimeView();
+  else renderConfirmWipeView();
 }
 
 // ----------------------------------------------------------------------
@@ -528,26 +559,37 @@ void handleButtons() {
   }
 
   if (!comboTriggered && !loading && !songPlaying) {
-    // Encoder long-press -> toggle lifetime view
-    if (encNow && !encLongPressHandled && (now - encBtnDownAt >= LONG_PRESS_MS)) {
-      viewMode = (viewMode == VIEW_NORMAL) ? VIEW_LIFETIME : VIEW_NORMAL;
+    // Encoder long-press -> toggle Normal/Lifetime (no meaning on the
+    // wipe-confirm screen, so it's excluded)
+    if (viewMode != VIEW_CONFIRM_WIPE && encNow && !encLongPressHandled &&
+        (now - encBtnDownAt >= LONG_PRESS_MS)) {
+      switchToView(viewMode == VIEW_NORMAL ? VIEW_LIFETIME : VIEW_NORMAL);
       selectedRow = 0;
       encLongPressHandled = true;
-      markDirty();
     }
 
-    // Encoder short click (release before long-press fired) -> move arrow
+    // Encoder short click (release before long-press fired)
     if (!encNow && encBtnDebounced && !encLongPressHandled) {
       if (viewMode == VIEW_NORMAL) {
-        selectedRow = (selectedRow + 1) % 2;
+        selectedRow = (selectedRow + 1) % 2; // move the arrow
         markDirty();
+      } else if (viewMode == VIEW_CONFIRM_WIPE) {
+        if (confirmWipeSelectYes) {
+          lifetimeCount = 0;
+          saveLifetimeCount();
+        }
+        switchToView(VIEW_LIFETIME); // No, or Yes after wiping, both land here
       }
     }
 
-    // Start button release -> begin load cycle
+    // Start button release -> begin load cycle, or open the wipe-confirm
+    // screen if we're looking at the lifetime count
     if (!startNow && startBtnDebounced) {
       if (viewMode == VIEW_NORMAL && !loading) {
         startLoadCycle();
+      } else if (viewMode == VIEW_LIFETIME) {
+        confirmWipeSelectYes = false; // default to No
+        switchToView(VIEW_CONFIRM_WIPE);
       }
     }
   }
@@ -559,20 +601,26 @@ void handleButtons() {
 }
 
 // ----------------------------------------------------------------------
-// Encoder rotation -> edit MagSize / LoadSpeed
+// Encoder rotation -> edit MagSize/LoadSpeed, or move the Yes/No selector
+// on the wipe-confirm screen. Does nothing on the plain lifetime view.
 // ----------------------------------------------------------------------
 void handleEncoderEdits() {
-  if (loading || songPlaying || viewMode != VIEW_NORMAL) { readEncoderDelta(); return; }
+  if (loading || songPlaying) { readEncoderDelta(); return; }
 
   int delta = readEncoderDelta();
   if (delta == 0) return;
 
-  if (selectedRow == 0) {
-    magSize = constrain(magSize + delta, MAG_SIZE_MIN, MAG_SIZE_MAX);
-    lcdDirtyRow0 = true;
-  } else {
-    loadSpeedX10 = constrain(loadSpeedX10 + delta * LOAD_SPEED_X10_STEP,
-                              LOAD_SPEED_X10_MIN, LOAD_SPEED_X10_MAX);
+  if (viewMode == VIEW_NORMAL) {
+    if (selectedRow == 0) {
+      magSize = constrain(magSize + delta, MAG_SIZE_MIN, MAG_SIZE_MAX);
+      lcdDirtyRow0 = true;
+    } else {
+      loadSpeedX10 = constrain(loadSpeedX10 + delta * LOAD_SPEED_X10_STEP,
+                                LOAD_SPEED_X10_MIN, LOAD_SPEED_X10_MAX);
+      lcdDirtyRow1 = true;
+    }
+  } else if (viewMode == VIEW_CONFIRM_WIPE) {
+    confirmWipeSelectYes = !confirmWipeSelectYes; // only two options, any detent flips it
     lcdDirtyRow1 = true;
   }
 }
