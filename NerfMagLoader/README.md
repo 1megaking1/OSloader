@@ -23,6 +23,7 @@ AccelStepper is **not** used — see "Why not AccelStepper" below.
 | Encoder SW (push) | A0 | |
 | Start button | A1 | |
 | Start LED (green) | D13 | |
+| IR break-beam (sensored mode) | D10 | INPUT_PULLUP; NO/NC via `SENSOR_ACTIVE_LOW` |
 | LCD SDA/SCL | A4/A5 | hardware I2C, via the shield's dedicated I2C header |
 
 These are the pins carried over from your original sketch, which I'm
@@ -131,9 +132,10 @@ you asked for.
   cycles" / total, hold 2s again to go back. Editing is disabled in this
   view. Pressing the start button here (instead of starting a load) opens
   a "Wipe lifetime?" / "Yes    No" confirm screen — rotate to move the
-  arrow (defaults to No), click to confirm. Yes zeroes the count and
-  saves it; No just returns to the lifetime view unchanged. Nothing else
-  (start button again, long-press) does anything on this screen.
+  arrow (defaults to No), **press the start button to confirm**. Yes
+  zeroes the count and saves it; No just returns to the lifetime view
+  unchanged. The encoder click deliberately does nothing on this screen —
+  the big button both opens and confirms the wipe.
 - **Screen transitions always do a full `lcd.clear()`** before redrawing
   (Normal ↔ Lifetime ↔ wipe-confirm, and in/out of the Easter egg).
   Editing a value or moving the arrow within the same screen doesn't —
@@ -211,6 +213,54 @@ copyrightable, so tab sites and the Hooktheory theorytab page for the
 song can tell you exactly which chords go where if you want to build
 arpeggio fills between melody phrases.
 
+## Sensored mode
+
+Hold the start button while powering on to boot into sensored mode (the
+LCD shows "Sensored mode" briefly, then an `S` sits in the top-right of
+the main menu). Reboot without holding it to get back to normal mode.
+Normal mode's behavior is completely unchanged; everything below only
+exists while the `S` is showing.
+
+**What it does**: instead of magSize back-to-back rotations, each
+rotation waits for the IR break-beam to report a dart in position. The
+reading must hold steady through the configurable **Delay** (0.0–3.0s in
+0.1 steps) — if the beam clears mid-delay it's treated as a false trip
+and the wait starts over. Then the motor makes exactly one rotation at
+LoadSpeed and goes back to waiting. After magSize darts, the run ends
+like a normal one (driver off, LED off). The driver stays *enabled*
+between rotations so holding torque keeps the wheel parked.
+
+**Canceling**: pressing the start button during a sensored run ends it
+early — useful if the hopper runs dry. The lifetime counter gets the
+number of rotations that actually completed (on a full run that equals
+magSize), so sensored-mode counts reflect darts really loaded.
+
+**The Delay setting** lives on a second settings screen. Navigation, all
+with the encoder click: MagSize → LoadSpeed → Delay screen → back to
+MagSize. The main menu shows a down-arrow in the bottom-right (custom
+glyph — the LCD ROM has no arrows) to hint there's more below, and the
+Delay screen shows an up-arrow top-right pointing back to the main menu.
+Rotate to change Delay like any other value. It saves to EEPROM the same
+way MagSize/LoadSpeed do — written on start-button press, only if
+changed. MagSize and LoadSpeed are shared between modes, not duplicated.
+One cosmetic note: in sensored mode the second row reads `LoadSpd:`
+instead of `LoadSpeed:` — the full label plus "10.0" fills the row to
+the last column, which the down-arrow needs.
+
+**Note on first boot after flashing this version**: the Delay EEPROM
+slot didn't exist in older firmware, so an already-initialized EEPROM
+reads it as 0.0s. Set it once on the Delay screen and start a run (or
+just press start) to persist it.
+
+**NO/NC**: `SENSOR_ACTIVE_LOW` near the top of the sketch selects which
+electrical level means "dart present". Typical break-beam receivers are
+open-collector and pull LOW when the beam is broken → `true` (default).
+If your module idles the other way, or your geometry means a dart
+*unblocks* the beam, set it `false`. The pin uses the internal pullup, so
+open-collector sensors need no external resistor. If D10 isn't actually
+broken out on your HW-702 clone, change `PIN_SENSOR` — A2/A3 are the
+next-best candidates.
+
 ## EEPROM layout
 
 | Address | Size | Contents |
@@ -219,6 +269,7 @@ arpeggio fills between melody phrases.
 | 1 | 2 bytes | MagSize (int) |
 | 3 | 2 bytes | LoadSpeed × 10 (int, avoids float storage drift) |
 | 7 | 4 bytes | lifetime cycle count (unsigned long) |
+| 11 | 2 bytes | Delay × 10 (int, sensored-mode confirm delay) |
 
 ## Known open question
 

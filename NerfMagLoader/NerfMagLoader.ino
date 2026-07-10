@@ -32,6 +32,20 @@ const uint8_t PIN_ENC_DT    = 12;
 const uint8_t PIN_ENC_SW    = A0;
 const uint8_t PIN_START_BTN = A1;
 const uint8_t PIN_START_LED = 13;  // green status LED inside the start button
+const uint8_t PIN_SENSOR    = 10;  // IR break-beam output (sensored mode).
+                                   // Most CNC-shield-v4 clones break D10 out
+                                   // as a limit-switch header; if yours
+                                   // doesn't, any free exposed pin works --
+                                   // A2/A3 are the next candidates.
+
+// NO vs NC selector: which level on PIN_SENSOR means "dart is in
+// position". Typical IR break-beam receivers are open-collector and pull
+// the line LOW while the beam is broken, so a dart blocking the beam
+// reads LOW -> leave this true. If yours reads the opposite (NC module,
+// or the beam is only unbroken when a dart sits in place), set false.
+// The pin uses the internal pullup, so open-collector outputs need no
+// external resistor.
+const bool SENSOR_ACTIVE_LOW = true;
 
 // ----------------------------------------------------------------------
 // Motor / motion constants
@@ -60,6 +74,9 @@ const int MAG_SIZE_MAX = 70;
 const int LOAD_SPEED_X10_MIN = 0;
 const int LOAD_SPEED_X10_MAX = 100;
 const int LOAD_SPEED_X10_STEP = 5; // 0.5 rev/s per detent
+// Sensored-mode confirm delay, tenths of a second (0.0-3.0 in 0.1 steps)
+const int DELAY_X10_MIN = 0;
+const int DELAY_X10_MAX = 30;
 
 // ----------------------------------------------------------------------
 // EEPROM layout
@@ -68,12 +85,26 @@ const int EE_MAGIC_ADDR      = 0;              // 1 byte
 const int EE_MAGSIZE_ADDR    = EE_MAGIC_ADDR + 1;      // int, 2 bytes
 const int EE_LOADSPEEDX10_ADDR = EE_MAGSIZE_ADDR + 2;  // int, 2 bytes
 const int EE_LIFETIME_ADDR   = EE_LOADSPEEDX10_ADDR + 2; // unsigned long, 4 bytes
+const int EE_DELAYX10_ADDR   = EE_LIFETIME_ADDR + 4;     // int, 2 bytes
 const uint8_t EE_MAGIC_VALUE = 0xA5;
 
 // ----------------------------------------------------------------------
 // LCD
 // ----------------------------------------------------------------------
 LiquidCrystal_I2C lcd(0x27, 16, 2); // change to 0x3F if the display stays blank
+
+// The HD44780 character ROM has no up/down arrows, so build them as
+// custom glyphs (loaded into CGRAM slots 0 and 1 in setup).
+byte GLYPH_DOWN[8] = {
+  0b00100, 0b00100, 0b00100, 0b00100,
+  0b10101, 0b01110, 0b00100, 0b00000
+};
+byte GLYPH_UP[8] = {
+  0b00100, 0b01110, 0b10101, 0b00100,
+  0b00100, 0b00100, 0b00100, 0b00000
+};
+const uint8_t CHAR_DOWN = 0;
+const uint8_t CHAR_UP   = 1;
 
 // ----------------------------------------------------------------------
 // Rotary encoder - full-step quadrature state table (Ben Buxton style,
@@ -223,10 +254,21 @@ void serviceRamp() {
   stepTimerSetFrequency(freq);
 }
 
+// Stop pulsing immediately, discarding any steps left in the current
+// move (sensored-mode cancel). Harmless to call when no move is active.
+void stepTimerAbort() {
+  TIMSK1 &= ~(1 << OCIE1A);
+  noInterrupts();
+  stepsRemaining = 0;
+  interrupts();
+  moveActive = false;
+  ramp.active = false;
+}
+
 // ----------------------------------------------------------------------
 // App state
 // ----------------------------------------------------------------------
-enum ViewMode { VIEW_NORMAL, VIEW_LIFETIME, VIEW_CONFIRM_WIPE };
+enum ViewMode { VIEW_NORMAL, VIEW_DELAY, VIEW_LIFETIME, VIEW_CONFIRM_WIPE };
 ViewMode viewMode = VIEW_NORMAL;
 
 int magSize = 15;
@@ -240,6 +282,17 @@ bool confirmWipeSelectYes = false; // VIEW_CONFIRM_WIPE selection, defaults to N
 
 bool loading = false;
 bool songPlaying = false;
+
+// Sensored mode (entered by holding the start button at power-on):
+// every rotation first waits for the IR break-beam to confirm a dart is
+// actually in position, held steady for the configurable confirm delay.
+bool sensoredMode = false;
+enum SensorRunState { SR_IDLE, SR_WAIT_DART, SR_CONFIRM, SR_ROTATE };
+SensorRunState srState = SR_IDLE;
+int rotationsDone = 0;          // completed rotations this run
+unsigned long detectAt = 0;     // when the beam first tripped
+int delayX10 = 5;               // confirm delay, tenths of a second
+int savedDelayX10 = 5;
 
 bool lcdDirtyRow0 = true;
 bool lcdDirtyRow1 = true;
@@ -273,11 +326,29 @@ void setup() {
   pinMode(PIN_START_BTN, INPUT_PULLUP);
   pinMode(PIN_START_LED, OUTPUT);
   digitalWrite(PIN_START_LED, LOW);
+  pinMode(PIN_SENSOR, INPUT_PULLUP);
+
+  // Holding the start button while powering on enters sensored mode;
+  // reboot without holding it to get back to normal mode. Wait out the
+  // boot hold so releasing the button can't register as a press and
+  // immediately start a run.
+  delay(30); // let the pullup settle before sampling
+  sensoredMode = (digitalRead(PIN_START_BTN) == LOW);
+  while (digitalRead(PIN_START_BTN) == LOW) {}
+  delay(50);
 
   loadSettings();
 
   lcd.init();
   lcd.backlight();
+  lcd.createChar(CHAR_DOWN, GLYPH_DOWN);
+  lcd.createChar(CHAR_UP, GLYPH_UP);
+  if (sensoredMode) {
+    lcd.setCursor(0, 0);
+    lcd.print("Sensored mode");
+    delay(800);
+    lcd.clear();
+  }
 
   // Pin change interrupt for the encoder (D8-D13 group covers D9 & D12)
   PCICR |= (1 << PCIE0);
@@ -309,27 +380,38 @@ void loadSettings() {
     magSize = 15;
     loadSpeedX10 = 10;
     lifetimeCount = 0;
+    delayX10 = 5;
     EEPROM.write(EE_MAGIC_ADDR, EE_MAGIC_VALUE);
     EEPROM.put(EE_MAGSIZE_ADDR, magSize);
     EEPROM.put(EE_LOADSPEEDX10_ADDR, loadSpeedX10);
     EEPROM.put(EE_LIFETIME_ADDR, lifetimeCount);
+    EEPROM.put(EE_DELAYX10_ADDR, delayX10);
   } else {
     EEPROM.get(EE_MAGSIZE_ADDR, magSize);
     EEPROM.get(EE_LOADSPEEDX10_ADDR, loadSpeedX10);
     EEPROM.get(EE_LIFETIME_ADDR, lifetimeCount);
+    EEPROM.get(EE_DELAYX10_ADDR, delayX10);
     magSize = constrain(magSize, MAG_SIZE_MIN, MAG_SIZE_MAX);
     loadSpeedX10 = constrain(loadSpeedX10, LOAD_SPEED_X10_MIN, LOAD_SPEED_X10_MAX);
+    // On an EEPROM written by an older firmware version this address
+    // reads 0xFFFF (-1) and constrains to 0.0s -- set it once from the
+    // Delay screen and it'll stick from then on.
+    delayX10 = constrain(delayX10, DELAY_X10_MIN, DELAY_X10_MAX);
   }
   savedMagSize = magSize;
   savedLoadSpeedX10 = loadSpeedX10;
+  savedDelayX10 = delayX10;
 }
 
 void saveSettingsIfChanged() {
-  if (magSize != savedMagSize || loadSpeedX10 != savedLoadSpeedX10) {
+  if (magSize != savedMagSize || loadSpeedX10 != savedLoadSpeedX10 ||
+      delayX10 != savedDelayX10) {
     EEPROM.put(EE_MAGSIZE_ADDR, magSize);       // EEPROM.put only writes changed bytes
     EEPROM.put(EE_LOADSPEEDX10_ADDR, loadSpeedX10);
+    EEPROM.put(EE_DELAYX10_ADDR, delayX10);
     savedMagSize = magSize;
     savedLoadSpeedX10 = loadSpeedX10;
+    savedDelayX10 = delayX10;
   }
 }
 
@@ -364,6 +446,10 @@ void renderNormalView() {
     lcd.setCursor(0, 0);
     lcd.print(buf);
     lcd.print(loading ? '*' : ' ');
+    if (sensoredMode) {
+      lcd.setCursor(15, 0);
+      lcd.print('S');
+    }
     lcdDirtyRow0 = false;
   }
   if (lcdDirtyRow1) {
@@ -372,10 +458,36 @@ void renderNormalView() {
     int frac = loadSpeedX10 % 10;
     // %2d keeps the field width constant (" 9.5" vs "10.0") so a shrinking
     // value can't leave a stray character behind from the previous draw.
-    snprintf(buf, sizeof(buf), "%cLoadSpeed: %2d.%d", selectedRow == 1 ? '>' : ' ', whole, frac);
-    lcd.setCursor(0, 1);
-    lcd.print(buf);
+    if (sensoredMode) {
+      // shorter label: "LoadSpeed: 10.0" would fill the row to col 15,
+      // which the "more settings below" arrow needs
+      snprintf(buf, sizeof(buf), "%cLoadSpd: %2d.%d", selectedRow == 1 ? '>' : ' ', whole, frac);
+      lcd.setCursor(0, 1);
+      lcd.print(buf);
+      lcd.setCursor(15, 1);
+      lcd.write(CHAR_DOWN);
+    } else {
+      snprintf(buf, sizeof(buf), "%cLoadSpeed: %2d.%d", selectedRow == 1 ? '>' : ' ', whole, frac);
+      lcd.setCursor(0, 1);
+      lcd.print(buf);
+    }
     lcdDirtyRow1 = false;
+  }
+}
+
+void renderDelayView() {
+  if (lcdDirtyRow0) {
+    char buf[17];
+    snprintf(buf, sizeof(buf), ">Delay: %d.%ds", delayX10 / 10, delayX10 % 10);
+    lcd.setCursor(0, 0);
+    lcd.print(buf);
+    lcd.print(' '); // cover the trailing digit when 1.0s shrinks to 0.9s
+    lcd.setCursor(15, 0);
+    lcd.write(CHAR_UP); // main menu is above this screen
+    lcdDirtyRow0 = false;
+  }
+  if (lcdDirtyRow1) {
+    lcdDirtyRow1 = false; // row stays blank (cleared on screen switch)
   }
 }
 
@@ -412,6 +524,7 @@ void renderConfirmWipeView() {
 
 void updateDisplay() {
   if (viewMode == VIEW_NORMAL) renderNormalView();
+  else if (viewMode == VIEW_DELAY) renderDelayView();
   else if (viewMode == VIEW_LIFETIME) renderLifetimeView();
   else renderConfirmWipeView();
 }
@@ -453,8 +566,88 @@ void finishLoadCycle() {
   markDirty();
 }
 
+// ----------------------------------------------------------------------
+// Sensored mode: instead of magSize back-to-back rotations, each rotation
+// waits until the break-beam reports a dart in position, holds that
+// reading through the confirm delay to reject false trips, then rotates
+// exactly once. Repeats until magSize darts are loaded. The driver stays
+// enabled through the waits so holding torque keeps the wheel parked.
+// ----------------------------------------------------------------------
+bool dartPresent() {
+  return digitalRead(PIN_SENSOR) == (SENSOR_ACTIVE_LOW ? LOW : HIGH);
+}
+
+void startSensoredRun() {
+  saveSettingsIfChanged();
+
+  if (loadSpeedX10 <= 0) return;
+
+  rotationsDone = 0;
+  digitalWrite(PIN_DIR, LOW); // forward
+  enableDriver();
+  digitalWrite(PIN_START_LED, HIGH);
+  loading = true;
+  srState = SR_WAIT_DART;
+  markDirty();
+}
+
+// Ends a sensored run -- both natural completion and cancel land here.
+// Lifetime gets the rotations that actually finished, which on a full
+// run equals magSize and on a cancel equals the darts really loaded.
+void finishSensoredRun() {
+  stepTimerAbort();
+  disableDriver();
+  digitalWrite(PIN_START_LED, LOW);
+  loading = false;
+  srState = SR_IDLE;
+  if (rotationsDone > 0) {
+    lifetimeCount += rotationsDone;
+    saveLifetimeCount();
+  }
+  markDirty();
+}
+
+void serviceSensoredRun() {
+  switch (srState) {
+    case SR_WAIT_DART:
+      if (dartPresent()) {
+        detectAt = millis();
+        srState = SR_CONFIRM;
+      }
+      break;
+
+    case SR_CONFIRM:
+      // the dart must stay detected through the whole confirm delay,
+      // otherwise it was a false trip -> back to waiting
+      if (!dartPresent()) {
+        srState = SR_WAIT_DART;
+      } else if (millis() - detectAt >= (unsigned long)delayX10 * 100UL) {
+        float cruiseFreq = (loadSpeedX10 / 10.0) * GEAR_RATIO * STEPS_PER_REV;
+        beginRampedMove((long)(GEAR_RATIO * STEPS_PER_REV), cruiseFreq); // one revolution
+        srState = SR_ROTATE;
+      }
+      break;
+
+    case SR_ROTATE:
+      serviceRamp();
+      if (!moveActive) {
+        rotationsDone++;
+        if (rotationsDone >= magSize) finishSensoredRun();
+        else srState = SR_WAIT_DART;
+      }
+      break;
+
+    default:
+      break;
+  }
+}
+
 void serviceMotor() {
   if (!loading) return;
+  if (sensoredMode) {
+    serviceSensoredRun();
+    return;
+  }
   serviceRamp();
   if (!moveActive) {
     finishLoadCycle();
@@ -636,38 +829,60 @@ void handleButtons() {
     }
   }
 
-  if (!comboTriggered && !loading && !songPlaying) {
-    // Encoder long-press -> toggle Normal/Lifetime (no meaning on the
-    // wipe-confirm screen, so it's excluded)
-    if (viewMode != VIEW_CONFIRM_WIPE && encNow && !encLongPressHandled &&
-        (now - encBtnDownAt >= LONG_PRESS_MS)) {
-      switchToView(viewMode == VIEW_NORMAL ? VIEW_LIFETIME : VIEW_NORMAL);
+  if (!comboTriggered && !songPlaying) {
+    // Encoder long-press -> toggle between the lifetime view and the
+    // settings screens (no meaning on the wipe-confirm screen)
+    if (!loading && viewMode != VIEW_CONFIRM_WIPE && encNow &&
+        !encLongPressHandled && (now - encBtnDownAt >= LONG_PRESS_MS)) {
+      switchToView(viewMode == VIEW_LIFETIME ? VIEW_NORMAL : VIEW_LIFETIME);
       selectedRow = 0;
       encLongPressHandled = true;
     }
 
-    // Encoder short click (release before long-press fired)
-    if (!encNow && encBtnDebounced && !encLongPressHandled) {
+    // Encoder short click (release before long-press fired) -> navigate.
+    // Normal mode cycle: MagSize -> LoadSpeed -> MagSize. Sensored mode
+    // adds the Delay screen: MagSize -> LoadSpeed -> Delay -> MagSize.
+    // The wipe-confirm screen is decided with the start button, not here.
+    if (!loading && !encNow && encBtnDebounced && !encLongPressHandled) {
       if (viewMode == VIEW_NORMAL) {
-        selectedRow = (selectedRow + 1) % 2; // move the arrow
-        markDirty();
+        if (sensoredMode && selectedRow == 1) {
+          switchToView(VIEW_DELAY); // scroll down past LoadSpeed
+        } else {
+          selectedRow = (selectedRow + 1) % 2; // move the arrow
+          markDirty();
+        }
+      } else if (viewMode == VIEW_DELAY) {
+        selectedRow = 0; // wrap back to the top of the main menu
+        switchToView(VIEW_NORMAL);
+      }
+    }
+
+    // Start button release. In priority order: cancel an active sensored
+    // run, start a run from a settings screen, open the wipe-confirm
+    // screen from the lifetime view, or apply the wipe-confirm choice.
+    if (!startNow && startBtnDebounced) {
+      if (loading) {
+        // normal-mode runs are not cancelable (unchanged behavior);
+        // a sensored run can be ended early, keeping the darts that
+        // actually loaded in the lifetime count
+        if (sensoredMode) finishSensoredRun();
+      } else if (viewMode == VIEW_NORMAL) {
+        if (sensoredMode) startSensoredRun();
+        else startLoadCycle();
+      } else if (viewMode == VIEW_DELAY) {
+        selectedRow = 0;
+        switchToView(VIEW_NORMAL); // run status (*) lives on the main screen
+        if (sensoredMode) startSensoredRun();
+        else startLoadCycle();
+      } else if (viewMode == VIEW_LIFETIME) {
+        confirmWipeSelectYes = false; // default to No
+        switchToView(VIEW_CONFIRM_WIPE);
       } else if (viewMode == VIEW_CONFIRM_WIPE) {
         if (confirmWipeSelectYes) {
           lifetimeCount = 0;
           saveLifetimeCount();
         }
         switchToView(VIEW_LIFETIME); // No, or Yes after wiping, both land here
-      }
-    }
-
-    // Start button release -> begin load cycle, or open the wipe-confirm
-    // screen if we're looking at the lifetime count
-    if (!startNow && startBtnDebounced) {
-      if (viewMode == VIEW_NORMAL && !loading) {
-        startLoadCycle();
-      } else if (viewMode == VIEW_LIFETIME) {
-        confirmWipeSelectYes = false; // default to No
-        switchToView(VIEW_CONFIRM_WIPE);
       }
     }
   }
@@ -697,6 +912,9 @@ void handleEncoderEdits() {
                                 LOAD_SPEED_X10_MIN, LOAD_SPEED_X10_MAX);
       lcdDirtyRow1 = true;
     }
+  } else if (viewMode == VIEW_DELAY) {
+    delayX10 = constrain(delayX10 + delta, DELAY_X10_MIN, DELAY_X10_MAX);
+    lcdDirtyRow0 = true;
   } else if (viewMode == VIEW_CONFIRM_WIPE) {
     confirmWipeSelectYes = !confirmWipeSelectYes; // only two options, any detent flips it
     lcdDirtyRow1 = true;
