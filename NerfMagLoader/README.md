@@ -120,9 +120,11 @@ you asked for.
 
 ## Behavior
 
-- **LCD**: `MagSize: NN` / `LoadSpeed: N.N`, arrow to the left of whichever
+- **LCD**: `MagSize: NN` / `LoadSpd: N.N`, arrow to the left of whichever
   field the encoder edits. Encoder click moves the arrow. MagSize is
-  1-70, LoadSpeed is 0.0-10.0 in 0.5 steps.
+  1-70, LoadSpd is 0.0-10.0 in 0.5 steps. (The label is abbreviated in
+  both modes: the full "LoadSpeed" plus "10.0" would collide with the
+  column sensored mode's scroll arrow uses, and the modes should match.)
 - **EEPROM**: MagSize/LoadSpeed are only written when the start button is
   pressed *and* a value actually changed since the last save (EEPROM.put
   only rewrites changed bytes regardless, but the change-check avoids
@@ -142,10 +144,13 @@ you asked for.
   those fields are fixed-width so a full clear would just add flicker for
   no benefit.
 - **Start button**: enables the driver, turns on the green LED, spins the
-  motor forward at LoadSpeed rev/s for exactly MagSize revolutions, then
-  disables the driver and turns off the LED. No reverse/unload — that
-  was in your original sketch but wasn't in the new spec, so it's gone;
-  say the word if you still want it back.
+  motor forward at LoadSpd rev/s for exactly MagSize revolutions, then
+  disables the driver and turns off the LED. Pressing start again during
+  a run cancels it immediately (both modes); the lifetime counter keeps
+  only the revolutions that fully completed — a partial revolution
+  doesn't count. No reverse/unload — that was in your original sketch
+  but wasn't in the new spec, so it's gone; say the word if you still
+  want it back.
 - **Easter egg**: pressing the start button and the encoder button within
   ~300ms of each other plays the `SONG[]` melody on the stepper (via
   `tone()` on the STEP pin), spinning forward continuously the whole
@@ -230,10 +235,11 @@ LoadSpeed and goes back to waiting. After magSize darts, the run ends
 like a normal one (driver off, LED off). The driver stays *enabled*
 between rotations so holding torque keeps the wheel parked.
 
-**Canceling**: pressing the start button during a sensored run ends it
-early — useful if the hopper runs dry. The lifetime counter gets the
-number of rotations that actually completed (on a full run that equals
-magSize), so sensored-mode counts reflect darts really loaded.
+**Canceling**: pressing the start button during a run ends it early —
+useful if the hopper runs dry. This works identically in both modes. The
+lifetime counter gets the number of rotations that actually completed
+(on a full run that equals magSize), so counts reflect darts really
+loaded.
 
 **The Delay setting** lives on a second settings screen. Navigation, all
 with the encoder click: MagSize → LoadSpeed → Delay screen → back to
@@ -242,10 +248,7 @@ glyph — the LCD ROM has no arrows) to hint there's more below, and the
 Delay screen shows an up-arrow top-right pointing back to the main menu.
 Rotate to change Delay like any other value. It saves to EEPROM the same
 way MagSize/LoadSpeed do — written on start-button press, only if
-changed. MagSize and LoadSpeed are shared between modes, not duplicated.
-One cosmetic note: in sensored mode the second row reads `LoadSpd:`
-instead of `LoadSpeed:` — the full label plus "10.0" fills the row to
-the last column, which the down-arrow needs.
+changed. MagSize and LoadSpd are shared between modes, not duplicated.
 
 **Note on first boot after flashing this version**: the Delay EEPROM
 slot didn't exist in older firmware, so an already-initialized EEPROM

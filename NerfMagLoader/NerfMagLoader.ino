@@ -458,18 +458,15 @@ void renderNormalView() {
     int frac = loadSpeedX10 % 10;
     // %2d keeps the field width constant (" 9.5" vs "10.0") so a shrinking
     // value can't leave a stray character behind from the previous draw.
+    // "LoadSpd" (not "LoadSpeed") in both modes: the full label plus
+    // "10.0" would fill the row to col 15, which sensored mode's "more
+    // settings below" arrow needs -- and the modes should read the same.
+    snprintf(buf, sizeof(buf), "%cLoadSpd: %2d.%d", selectedRow == 1 ? '>' : ' ', whole, frac);
+    lcd.setCursor(0, 1);
+    lcd.print(buf);
     if (sensoredMode) {
-      // shorter label: "LoadSpeed: 10.0" would fill the row to col 15,
-      // which the "more settings below" arrow needs
-      snprintf(buf, sizeof(buf), "%cLoadSpd: %2d.%d", selectedRow == 1 ? '>' : ' ', whole, frac);
-      lcd.setCursor(0, 1);
-      lcd.print(buf);
       lcd.setCursor(15, 1);
       lcd.write(CHAR_DOWN);
-    } else {
-      snprintf(buf, sizeof(buf), "%cLoadSpeed: %2d.%d", selectedRow == 1 ? '>' : ' ', whole, frac);
-      lcd.setCursor(0, 1);
-      lcd.print(buf);
     }
     lcdDirtyRow1 = false;
   }
@@ -563,6 +560,29 @@ void finishLoadCycle() {
 
   lifetimeCount += magSize;
   saveLifetimeCount();
+  markDirty();
+}
+
+// Cancel a normal-mode run mid-move (start button pressed again).
+// Mirrors sensored mode's philosophy: lifetime gets only the
+// revolutions that fully completed; a partial revolution doesn't count.
+void cancelLoadCycle() {
+  long remaining;
+  noInterrupts();
+  remaining = stepsRemaining;
+  interrupts();
+  stepTimerAbort();
+  disableDriver();
+  digitalWrite(PIN_START_LED, LOW);
+  loading = false;
+
+  long stepsPerLoaderRev = (long)(GEAR_RATIO * STEPS_PER_REV);
+  long totalSteps = (long)magSize * stepsPerLoaderRev;
+  long revsDone = (totalSteps - remaining) / stepsPerLoaderRev;
+  if (revsDone > 0) {
+    lifetimeCount += revsDone;
+    saveLifetimeCount();
+  }
   markDirty();
 }
 
@@ -862,10 +882,10 @@ void handleButtons() {
     // screen from the lifetime view, or apply the wipe-confirm choice.
     if (!startNow && startBtnDebounced) {
       if (loading) {
-        // normal-mode runs are not cancelable (unchanged behavior);
-        // a sensored run can be ended early, keeping the darts that
-        // actually loaded in the lifetime count
+        // either mode's run can be ended early; the lifetime count
+        // keeps the rotations that actually completed
         if (sensoredMode) finishSensoredRun();
+        else cancelLoadCycle();
       } else if (viewMode == VIEW_NORMAL) {
         if (sensoredMode) startSensoredRun();
         else startLoadCycle();
